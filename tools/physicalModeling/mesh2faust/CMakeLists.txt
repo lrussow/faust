@@ -1,26 +1,17 @@
 cmake_minimum_required(VERSION 3.20)
 
-set(CMAKE_CXX_STANDARD 14)
-set(CMAKE_CXX_FLAGS "-O2")
 
 project(mesh2faust VERSION 1.0.0)
 
-# Enable/disable building the `mesh2faust` executable. Defaults to ON.
-# (Disable to only build the static library.)
-option(INCLUDE_EXECUTABLE "Build the mesh2faust executable" ON)
+set(CMAKE_CXX_STANDARD 14)
+set(CMAKE_CXX_FLAGS "-O2")
 
+# ✅ Vega directory
 set(VegaDir ${CMAKE_CURRENT_SOURCE_DIR}/vega/libraries)
 
-set(LIBRARY_NAME ${PROJECT_NAME})
-
-if(APPLE)
-  set(EIGEN_INCLUDE_DIR /opt/homebrew/include/eigen3)
-else()
-  set(EIGEN_INCLUDE_DIR /usr/include/eigen3)
-endif()
-
-add_library(${LIBRARY_NAME} STATIC
-  ${CMAKE_CURRENT_SOURCE_DIR}/src/mesh2faust.cpp
+# ✅ Build library
+add_library(mesh2faust STATIC
+  src/mesh2faust.cpp
   ${VegaDir}/objMesh/objMesh.cpp
   ${VegaDir}/objMesh/objMesh-disjointSet.cpp
   ${VegaDir}/objMesh/objMeshOctree.cpp
@@ -59,26 +50,23 @@ add_library(${LIBRARY_NAME} STATIC
   ${VegaDir}/wildMagic/meshKey/triKey.cpp
 )
 
-set_target_properties(${LIBRARY_NAME} PROPERTIES CXX_STANDARD 14)
+# ✅ Include dirs
+target_include_directories(mesh2faust
+  PUBLIC
+    src
+    vega/libraries/include
+    spectra/include
+    C:/msys2/mingw64/include/eigen3
+    C:/msys2/mingw64/include
+)
 
-target_include_directories(${LIBRARY_NAME} PUBLIC src vega/libraries/include spectra/include)
-target_include_directories(${LIBRARY_NAME} PRIVATE ${EIGEN_INCLUDE_DIR})
-
+# ✅ OpenGL
 find_package(OpenGL REQUIRED)
-target_link_libraries(${LIBRARY_NAME} PRIVATE OpenGL::GL)
-if(APPLE)
-  target_link_libraries(${LIBRARY_NAME} PRIVATE "-framework Accelerate")
-endif()
+target_link_libraries(mesh2faust PRIVATE OpenGL::GL)
 
-# Conditionally add the executable target.
-if(INCLUDE_EXECUTABLE)
-  add_executable(${PROJECT_NAME}-bin ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp)
+# ✅ Executable
+add_executable(mesh2faust-bin src/main.cpp)
 
-  target_include_directories(${PROJECT_NAME}-bin PRIVATE ${EIGEN_INCLUDE_DIR})
+target_link_libraries(mesh2faust-bin PRIVATE mesh2faust)
 
-  # Link static library to the executable.
-  target_link_libraries(${PROJECT_NAME}-bin PRIVATE ${LIBRARY_NAME})
-
-  # Remove the "-bin" suffix from the executable's name.
-  set_target_properties(${PROJECT_NAME}-bin PROPERTIES OUTPUT_NAME ${PROJECT_NAME})
-endif()
+set_target_properties(mesh2faust-bin PROPERTIES OUTPUT_NAME mesh2faust)

@@ -12,6 +12,7 @@
 #include <Spectra/MatOp/SymShiftInvert.h>
 #include <Spectra/SymGEigsShiftSolver.h>
 
+#include <memory>
 #include <sstream>
 
 using namespace std;
@@ -19,25 +20,26 @@ using namespace std;
 m2f::ModalModel m2f::mesh2modal(TetMesh *volumetricMesh, MaterialProperties material, CommonArguments args) {
     if (args.debugMode) cout << "Creating and computing mass matrix\n";
 
-    SparseMatrix *massMatrix;
-    GenerateMassMatrix::computeMassMatrix(volumetricMesh, &massMatrix, true);
+    SparseMatrix *rawMassMatrix = nullptr;
+    GenerateMassMatrix::computeMassMatrix(volumetricMesh, &rawMassMatrix, true);
+    std::unique_ptr<SparseMatrix> massMatrix{rawMassMatrix};
 
     if (args.debugMode) cout << "Creating and computing stiffness matrix\n";
 
-    StVKElementABCD *precomputedIntegrals = StVKElementABCDLoader::load(volumetricMesh);
-    StVKInternalForces internalForces{volumetricMesh, precomputedIntegrals};
-    SparseMatrix *stiffnessMatrix;
+    std::unique_ptr<StVKElementABCD> precomputedIntegrals{StVKElementABCDLoader::load(volumetricMesh)};
+    StVKInternalForces internalForces{volumetricMesh, precomputedIntegrals.get()};
+    SparseMatrix *rawStiffnessMatrix = nullptr;
     StVKStiffnessMatrix stiffnessMatrixClass{&internalForces};
-    stiffnessMatrixClass.GetStiffnessMatrixTopology(&stiffnessMatrix);
+    stiffnessMatrixClass.GetStiffnessMatrixTopology(&rawStiffnessMatrix);
+    std::unique_ptr<SparseMatrix> stiffnessMatrix{rawStiffnessMatrix};
 
-    const uint vertexDim = 3;
+    const int vertexDim = 3;
     const int numVertices = volumetricMesh->getNumVertices();
     double *zero = (double *)calloc(numVertices * vertexDim, sizeof(double));
-    stiffnessMatrixClass.ComputeStiffnessMatrix(zero, stiffnessMatrix);
+    stiffnessMatrixClass.ComputeStiffnessMatrix(zero, stiffnessMatrix.get());
 
     free(zero);
-    delete precomputedIntegrals;
-    precomputedIntegrals = nullptr;
+    precomputedIntegrals.reset();
 
     // Copy Vega sparse matrices to Eigen matrices.
     // _Note: Eigen is column-major by default._
@@ -58,10 +60,8 @@ m2f::ModalModel m2f::mesh2modal(TetMesh *volumetricMesh, MaterialProperties mate
     K.setFromTriplets(K_triplets.begin(), K_triplets.end());
     M.setFromTriplets(M_triplets.begin(), M_triplets.end());
 
-    delete massMatrix;
-    massMatrix = nullptr;
-    delete stiffnessMatrix;
-    stiffnessMatrix = nullptr;
+    massMatrix.reset();
+    stiffnessMatrix.reset();
 
     return mesh2modal(M, K, numVertices, vertexDim, material, args);
 }
