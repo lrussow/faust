@@ -39,26 +39,31 @@ m2f::ModalModel m2f::mesh2modal(TetMesh *volumetricMesh, MaterialProperties mate
     stiffnessMatrixClass.ComputeStiffnessMatrix(zero, stiffnessMatrix.get());
 
     free(zero);
+    // Release precomputedIntegrals before internalForces goes out of scope to
+    // avoid any access through the dangling pointer internalForces holds internally.
     precomputedIntegrals.reset();
 
-    // Copy Vega sparse matrices to Eigen matrices.
-    // _Note: Eigen is column-major by default._
-    vector<Eigen::Triplet<double>> K_triplets, M_triplets;
-    for (int i = 0; i < stiffnessMatrix->GetNumRows(); ++i) {
-        for (int j = 0; j < stiffnessMatrix->GetRowLength(i); ++j) {
-            K_triplets.push_back({i, stiffnessMatrix->GetColumnIndex(i, j), stiffnessMatrix->GetEntry(i, j)});
-        }
-    }
-    for (int i = 0; i < massMatrix->GetNumRows(); ++i) {
-        for (int j = 0; j < massMatrix->GetRowLength(i); ++j) {
-            M_triplets.push_back({i, massMatrix->GetColumnIndex(i, j), massMatrix->GetEntry(i, j)});
-        }
-    }
-
+    // Copy Vega sparse matrices to Eigen, then immediately free the Vega matrices
+    // so they don't stay allocated across the expensive eigenvalue solve below.
     const int n = stiffnessMatrix->Getn();
     Eigen::SparseMatrix<double> K(n, n), M(n, n);
-    K.setFromTriplets(K_triplets.begin(), K_triplets.end());
-    M.setFromTriplets(M_triplets.begin(), M_triplets.end());
+    {
+        vector<Eigen::Triplet<double>> K_triplets, M_triplets;
+        K_triplets.reserve(stiffnessMatrix->GetNumEntries());
+        M_triplets.reserve(massMatrix->GetNumEntries());
+        for (int i = 0; i < stiffnessMatrix->GetNumRows(); ++i) {
+            for (int j = 0; j < stiffnessMatrix->GetRowLength(i); ++j) {
+                K_triplets.push_back({i, stiffnessMatrix->GetColumnIndex(i, j), stiffnessMatrix->GetEntry(i, j)});
+            }
+        }
+        for (int i = 0; i < massMatrix->GetNumRows(); ++i) {
+            for (int j = 0; j < massMatrix->GetRowLength(i); ++j) {
+                M_triplets.push_back({i, massMatrix->GetColumnIndex(i, j), massMatrix->GetEntry(i, j)});
+            }
+        }
+        K.setFromTriplets(K_triplets.begin(), K_triplets.end());
+        M.setFromTriplets(M_triplets.begin(), M_triplets.end());
+    } // K_triplets, M_triplets freed here
 
     massMatrix.reset();
     stiffnessMatrix.reset();
