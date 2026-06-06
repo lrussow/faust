@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <fstream>
+#include "tetMesh.h"
 
 using namespace std;
 
@@ -21,8 +22,10 @@ void printHelp() {
     cout << "--help: prints this help\n";
     cout << "--debug: verboses the output of mesh2faust\n";
     cout << "--showfreqs: prints the list of frequencies of the calculated modes\n";
-    cout << "--infile: specifies the path to the volumetric mesh "
-        "file. Dimensions of the mesh should be in meters. E.g.: --infile file.obj\n";
+    cout << "--infile: specifies the path to a surface mesh OBJ file (will be tetrahedralized internally). "
+        "Dimensions should be in meters. E.g.: --infile file.obj\n";
+    cout << "--infile-tet: specifies the path to a pre-existing Vega volumetric tet mesh (.veg), "
+        "skipping the tetrahedralization step. E.g.: --infile-tet file.veg\n";
     cout << "--freqcontrol: adds frequency control to the generated "
         "model by adding a freq parameter to it\n";
     cout << "--name: specifies the name of the generated model "
@@ -43,6 +46,7 @@ void printHelp() {
 
 int main(int argc, char **argv) {
     const char *objFileName = "";
+    const char *tetFileName = "";
     std::string modelName = "modalModel";
     m2f::MaterialProperties materialProperties{};
     bool freqControl = false;
@@ -63,6 +67,13 @@ int main(int argc, char **argv) {
                 objFileName = argv[currentArg];
                 if (strcmp(objFileName, "") == 0) {
                     cout << "No .obj file provided!\n";
+                    return 0;
+                }
+            } else if (strcmp(argv[currentArg], "--infile-tet") == 0) {
+                currentArg++;
+                tetFileName = argv[currentArg];
+                if (strcmp(tetFileName, "") == 0) {
+                    cout << "No .veg file provided!\n";
                     return 0;
                 }
             } else if (strcmp(argv[currentArg], "--material") == 0) {
@@ -176,21 +187,30 @@ int main(int argc, char **argv) {
         return 0;
     }
 
-    auto response = m2f::mesh2faust(
-        objFileName,
-        materialProperties,
-        {
-            modelName,
-            freqControl,
-            modesMinFreq,
-            modesMaxFreq,
-            targetNModes,
-            femNModes,
-            exPos,
-            nExPos,
-            debugMode
+    m2f::CommonArguments commonArgs{
+        modelName, freqControl, modesMinFreq, modesMaxFreq,
+        targetNModes, femNModes, exPos, nExPos, debugMode
+    };
+
+    m2f::Response response;
+    if (strcmp(tetFileName, "") != 0) {
+        TetMesh *tetMesh = nullptr;
+        try {
+            tetMesh = new TetMesh(tetFileName);
+        } catch (const std::exception &e) {
+            cerr << "[mesh2faust] Error loading tet mesh \"" << tetFileName << "\": " << e.what() << "\n";
+            return 1;
         }
-    );
+        if (!tetMesh) {
+            cerr << "[mesh2faust] Error: failed to load tet mesh \"" << tetFileName << "\".\n";
+            return 1;
+        }
+        tetMesh->setSingleMaterial(materialProperties.youngModulus, materialProperties.poissonRatio, materialProperties.density);
+        response = m2f::mesh2faust(tetMesh, materialProperties, commonArgs);
+        delete tetMesh;
+    } else {
+        response = m2f::mesh2faust(objFileName, materialProperties, commonArgs);
+    }
 
     if (showFreqs) {
         cout << "Mode frequencies:\n";

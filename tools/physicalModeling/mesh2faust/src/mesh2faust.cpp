@@ -1,6 +1,7 @@
 #include "mesh2faust.h"
 
 // Vega
+#include "objMesh.h"
 #include "StVKElementABCDLoader.h"
 #include "StVKStiffnessMatrix.h"
 #include "generateMassMatrix.h"
@@ -12,25 +13,68 @@
 #include <Spectra/MatOp/SymShiftInvert.h>
 #include <Spectra/SymGEigsShiftSolver.h>
 
+#include <iostream>
 #include <memory>
 #include <sstream>
 
 using namespace std;
 
 m2f::ModalModel m2f::mesh2modal(TetMesh *volumetricMesh, MaterialProperties material, CommonArguments args) {
+    if (!volumetricMesh) {
+        cerr << "[mesh2faust] Error: null volumetric mesh passed to mesh2modal.\n";
+        return {};
+    }
+    if (volumetricMesh->getNumVertices() == 0) {
+        cerr << "[mesh2faust] Error: volumetric mesh has no vertices.\n";
+        return {};
+    }
+    if (volumetricMesh->getNumElements() == 0) {
+        cerr << "[mesh2faust] Error: volumetric mesh has no elements.\n";
+        return {};
+    }
+
     if (args.debugMode) cout << "Creating and computing mass matrix\n";
 
     SparseMatrix *rawMassMatrix = nullptr;
-    GenerateMassMatrix::computeMassMatrix(volumetricMesh, &rawMassMatrix, true);
+    try {
+        GenerateMassMatrix::computeMassMatrix(volumetricMesh, &rawMassMatrix, true);
+    } catch (const std::exception &e) {
+        cerr << "[mesh2faust] Error computing mass matrix: " << e.what() << "\n";
+        return {};
+    }
+    if (!rawMassMatrix) {
+        cerr << "[mesh2faust] Error: mass matrix computation returned null.\n";
+        return {};
+    }
     std::unique_ptr<SparseMatrix> massMatrix{rawMassMatrix};
 
     if (args.debugMode) cout << "Creating and computing stiffness matrix\n";
 
-    std::unique_ptr<StVKElementABCD> precomputedIntegrals{StVKElementABCDLoader::load(volumetricMesh)};
+    std::unique_ptr<StVKElementABCD> precomputedIntegrals;
+    try {
+        precomputedIntegrals.reset(StVKElementABCDLoader::load(volumetricMesh));
+    } catch (const std::exception &e) {
+        cerr << "[mesh2faust] Error loading StVK element integrals: " << e.what() << "\n";
+        return {};
+    }
+    if (!precomputedIntegrals) {
+        cerr << "[mesh2faust] Error: StVK element integral loading returned null.\n";
+        return {};
+    }
+
     StVKInternalForces internalForces{volumetricMesh, precomputedIntegrals.get()};
     SparseMatrix *rawStiffnessMatrix = nullptr;
     StVKStiffnessMatrix stiffnessMatrixClass{&internalForces};
-    stiffnessMatrixClass.GetStiffnessMatrixTopology(&rawStiffnessMatrix);
+    try {
+        stiffnessMatrixClass.GetStiffnessMatrixTopology(&rawStiffnessMatrix);
+    } catch (const std::exception &e) {
+        cerr << "[mesh2faust] Error computing stiffness matrix topology: " << e.what() << "\n";
+        return {};
+    }
+    if (!rawStiffnessMatrix) {
+        cerr << "[mesh2faust] Error: stiffness matrix topology returned null.\n";
+        return {};
+    }
     std::unique_ptr<SparseMatrix> stiffnessMatrix{rawStiffnessMatrix};
 
     const int vertexDim = 3;
@@ -103,7 +147,9 @@ m2f::ModalModel m2f::mesh2modal(
     eigs.init();
     eigs.compute(Spectra::SortRule::LargestMagn, 1000, 1e-10, Spectra::SortRule::SmallestAlge);
     if (eigs.info() != Spectra::CompInfo::Successful) {
-        if (args.debugMode) cout << "Could not compute eigenvalues.\n";
+        cerr << "[mesh2faust] Error: eigenvalue solver did not converge (Spectra::CompInfo = "
+             << static_cast<int>(eigs.info()) << "). "
+             << "Try increasing --nfemmodes or adjusting --minmode/--maxmode.\n";
         return {};
     }
 
@@ -140,6 +186,12 @@ m2f::ModalModel m2f::mesh2modal(
 
     // Adjust modes to include only the requested range.
     const int nModes = std::min(std::min(args.targetNModes, femNModes), highestModeIndex - lowestModeIndex);
+    if (nModes <= 0) {
+        cerr << "[mesh2faust] Warning: no modes found in frequency range ["
+             << args.modesMinFreq << " Hz, " << args.modesMaxFreq << " Hz]. "
+             << "Try widening --minmode/--maxmode or increasing --nfemmodes.\n";
+        return {};
+    }
     modeFreqs.erase(modeFreqs.begin(), modeFreqs.begin() + lowestModeIndex);
     modeFreqs.resize(nModes);
     modeT60s.erase(modeT60s.begin(), modeT60s.begin() + lowestModeIndex);
@@ -169,9 +221,30 @@ m2f::ModalModel m2f::mesh2modal(
 }
 
 m2f::Response m2f::mesh2faust(const char *objFileName, MaterialProperties material, CommonArguments args) {
+    if (!objFileName || objFileName[0] == '\0') {
+        cerr << "[mesh2faust] Error: no input file specified.\n";
+        return {};
+    }
+
     // Load mesh file.
     if (args.debugMode) cout << "Loading the mesh file...\n";
-    ObjMesh objMesh{objFileName};
+
+    std::unique_ptr<ObjMesh> objMesh;
+    try {
+        objMesh = std::make_unique<ObjMesh>(objFileName);
+    } catch (const ObjMeshException &) {
+        cerr << "[mesh2faust] Error: failed to load OBJ file \"" << objFileName << "\".\n";
+        return {};
+    } catch (const std::exception &e) {
+        cerr << "[mesh2faust] Error: failed to load OBJ file \"" << objFileName
+             << "\": " << e.what() << "\n";
+        return {};
+    }
+    if (objMesh->getNumVertices() == 0) {
+        cerr << "[mesh2faust] Error: mesh loaded from \"" << objFileName
+             << "\" contains no vertices.\n";
+        return {};
+    }
 
     // Generate 3D volumetric mesh from obj mesh.
     if (args.debugMode) {
@@ -185,15 +258,16 @@ m2f::Response m2f::mesh2faust(const char *objFileName, MaterialProperties materi
     }
 
     // TODO: no way to prevent printing here (yet)
-    TetMesh *volumetricMesh = TetMesher().compute(&objMesh);
+    TetMesh *volumetricMesh = TetMesher().compute(objMesh.get());
+    if (!volumetricMesh) {
+        cerr << "[mesh2faust] Error: tetrahedral mesher failed to produce a mesh from \""
+             << objFileName << "\".\n";
+        return {};
+    }
+    std::unique_ptr<TetMesh> volumetricMeshOwner{volumetricMesh};
     volumetricMesh->setSingleMaterial(material.youngModulus, material.poissonRatio, material.density);
 
-    auto response = mesh2faust(volumetricMesh, material, args);
-
-    delete volumetricMesh;
-    volumetricMesh = nullptr;
-
-    return response;
+    return mesh2faust(volumetricMesh, material, args);
 }
 
 std::string m2f::modal2faust(const ModalModel &model, DspGenArguments args) {
